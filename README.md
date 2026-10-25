@@ -1,4 +1,4 @@
-# companion-module-cisco-cbs350
+# companion-module-cisco-cbs-350
 
 [Bitfocus Companion](https://bitfocus.io/companion) module for Cisco CBS350 switches, using SNMP: read the VLAN of
 each port, change the access VLAN of a port, switch ports between access and trunk mode, control PoE, and recall

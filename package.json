@@ -1,5 +1,5 @@
 {
-	"name": "cisco-cbs350",
+	"name": "cisco-cbs-350",
 	"version": "1.0.0",
 	"main": "dist/main.js",
 	"type": "module",
@@ -16,7 +16,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/bitfocus/companion-module-cisco-cbs350.git"
+		"url": "git+https://github.com/bitfocus/companion-module-cisco-cbs-350.git"
 	},
 	"engines": {
 		"node": "^22.20",

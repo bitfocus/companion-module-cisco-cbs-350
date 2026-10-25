@@ -1,14 +1,14 @@
 {
 	"$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
 	"type": "connection",
-	"id": "cisco-cbs350",
-	"name": "cisco-cbs350",
+	"id": "cisco-cbs-350",
+	"name": "cisco-cbs-350",
 	"shortname": "cbs350",
 	"description": "Control port VLANs, PoE and profiles of Cisco CBS350 switches via SNMP",
 	"version": "0.0.0",
 	"license": "MIT",
-	"repository": "git+https://github.com/bitfocus/companion-module-cisco-cbs350.git",
-	"bugs": "https://github.com/bitfocus/companion-module-cisco-cbs350/issues",
+	"repository": "git+https://github.com/bitfocus/companion-module-cisco-cbs-350.git",
+	"bugs": "https://github.com/bitfocus/companion-module-cisco-cbs-350/issues",
 	"maintainers": [
 		{
 			"name": "matlantin",
@@ -21,7 +21,7 @@
 		"apiVersion": "0.0.0",
 		"entrypoint": "../dist/main.js"
 	},
-	"legacyIds": [],
+	"legacyIds": ["cisco-cbs350"],
 	"manufacturer": "Cisco",
 	"products": ["CBS350"],
 	"keywords": ["switch", "network", "vlan", "poe", "snmp", "lldp"]
