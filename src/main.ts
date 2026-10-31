@@ -1,16 +1,17 @@
 import { InstanceBase, InstanceStatus, type SomeCompanionConfigField } from '@companion-module/base'
 import { UpdateActions, type ActionsSchema } from './actions.js'
-import { GetConfigFields, parseProtectedPorts, PROFILE_SLOTS, type ModuleConfig } from './config.js'
+import { GetConfigFields, parseProtectedPorts, PROFILE_SLOTS, type ModuleConfig, type ModuleSecrets } from './config.js'
 import { UpdateFeedbacks, type FeedbacksSchema } from './feedbacks.js'
 import { UpdatePresets } from './presets.js'
 import { entryMatches, formatProfile, parseProfile } from './profiles.js'
+import { isWriteAccessError } from './snmp.js'
 import { SwitchClient, type Port, type SwitchState } from './switch.js'
 import { UpgradeScripts } from './upgrades.js'
 import { getVariableValues, UpdateVariableDefinitions, type VariablesSchema } from './variables.js'
 
 export type ModuleSchema = {
 	config: ModuleConfig
-	secrets: undefined
+	secrets: ModuleSecrets
 	actions: ActionsSchema
 	feedbacks: FeedbacksSchema
 	variables: VariablesSchema
@@ -18,12 +19,20 @@ export type ModuleSchema = {
 
 export { UpgradeScripts }
 
-const sleep = async (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+// A port switched off by a reset, waiting to be switched back on
+type PendingRestore = {
+	timer: NodeJS.Timeout
+	// Sends the restore command (once) and resolves when it is done
+	restore: () => Promise<void>
+}
+
+const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 const EMPTY_STATE: SwitchState = { model: '', systemName: '', ports: new Map(), vlans: new Map() }
 
 export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 	config!: ModuleConfig // Set in init()
+	#secrets!: ModuleSecrets // Set in init()
 
 	state: SwitchState = EMPTY_STATE
 	selectedPortId: number | null = null
@@ -36,6 +45,9 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 	#pollTimer: NodeJS.Timeout | null = null
 	#runningPoll: Promise<void> | null = null
 	#queuedPoll: Promise<void> | null = null
+	#pendingRestores = new Set<PendingRestore>()
+	// Set when the switch refused a write (read-only community?), until a write succeeds
+	#writeError: string | null = null
 	// Detects when the port/VLAN lists change, to rebuild the definitions only then
 	#definitionsSignature = ''
 
@@ -43,29 +55,32 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		super(internal)
 	}
 
-	async init(config: ModuleConfig): Promise<void> {
+	async init(config: ModuleConfig, _isFirstInit: boolean, secrets: ModuleSecrets): Promise<void> {
 		this.config = config
+		this.#secrets = secrets
 		this.updateDefinitions(true)
 		this.connect()
 	}
 
 	async destroy(): Promise<void> {
-		this.disconnect()
+		await this.disconnect()
 	}
 
-	async configUpdated(config: ModuleConfig): Promise<void> {
+	async configUpdated(config: ModuleConfig, secrets: ModuleSecrets): Promise<void> {
 		const previous = this.config
+		const previousSecrets = this.#secrets
 		this.config = config
+		this.#secrets = secrets
+		this.updateDefinitions(true) // dropdowns show the profile names
 		// Storing or renaming a profile saves the config too: only reconnect when the connection changed
 		if (
 			config.host !== previous.host ||
-			config.community !== previous.community ||
+			secrets.community !== previousSecrets.community ||
 			config.pollInterval !== previous.pollInterval ||
 			!this.#client
 		) {
 			this.connect()
 		} else {
-			this.updateDefinitions(true)
 			this.updateVariables()
 			this.checkAllFeedbacks()
 		}
@@ -77,15 +92,20 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 
 	// ---------------------------------------------------------------- Connection and polling
 
-	disconnect(): void {
+	// Switches back on the ports of resets in progress before closing the session
+	async disconnect(): Promise<void> {
 		if (this.#pollTimer) clearInterval(this.#pollTimer)
 		this.#pollTimer = null
-		this.#client?.close()
+		const client = this.#client
 		this.#client = null
+		if (!client) return
+		await Promise.all([...this.#pendingRestores].map(async (pending) => pending.restore()))
+		client.close()
 	}
 
 	connect(): void {
-		this.disconnect()
+		void this.disconnect()
+		this.#writeError = null
 
 		if (!this.config.host) {
 			this.updateStatus(InstanceStatus.BadConfig, 'Missing switch IP')
@@ -93,7 +113,7 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		}
 
 		this.updateStatus(InstanceStatus.Connecting)
-		this.#client = new SwitchClient(this.config.host, this.config.community)
+		this.#client = new SwitchClient(this.config.host, this.#secrets.community)
 		this.#client.onError((e) => this.log('error', `SNMP session error: ${e.message}`))
 
 		void this.poll()
@@ -125,13 +145,13 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 			const state = await client.readState()
 			if (client !== this.#client) return // disconnected meanwhile
 			this.state = state
-			this.updateStatus(InstanceStatus.Ok)
+			this.updateStatus(this.#writeError ? InstanceStatus.UnknownWarning : InstanceStatus.Ok, this.#writeError)
 			this.updateDefinitions()
 			this.updateVariables()
 			this.checkAllFeedbacks()
 		} catch (e) {
 			if (client !== this.#client) return
-			const message = e instanceof Error ? e.message : String(e)
+			const message = errorMessage(e)
 			this.log('error', `Polling failed: ${message}`)
 			this.updateStatus(InstanceStatus.ConnectionFailure, message)
 		}
@@ -174,6 +194,41 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		return false
 	}
 
+	// Logs a failed write, and shows it in the connection status when the switch refused it
+	#writeFailed(description: string, e: unknown): void {
+		this.log('error', `${description}: ${errorMessage(e)}`)
+		if (isWriteAccessError(e)) {
+			this.#writeError = 'Write refused by the switch: is the community Read-Write?'
+			this.updateStatus(InstanceStatus.UnknownWarning, this.#writeError)
+		}
+	}
+
+	#writeSucceeded(): void {
+		if (!this.#writeError) return
+		this.#writeError = null
+		this.updateStatus(InstanceStatus.Ok)
+	}
+
+	// Switches a port back on (PoE, link) after a delay. If the session is closed meanwhile
+	// (connection disabled or edited), disconnect() does it right away so the port is not left off
+	async #restoreAfter(
+		client: SwitchClient,
+		ms: number,
+		restore: (client: SwitchClient) => Promise<void>,
+	): Promise<void> {
+		return new Promise((resolve, reject) => {
+			const pending: PendingRestore = {
+				timer: setTimeout(() => void pending.restore(), ms),
+				restore: async () => {
+					if (!this.#pendingRestores.delete(pending)) return
+					clearTimeout(pending.timer)
+					await restore(client).then(resolve, reject)
+				},
+			}
+			this.#pendingRestores.add(pending)
+		})
+	}
+
 	// Runs a configuration change; returns false (and logs) on failure
 	async #change(port: Port, description: string, write: (client: SwitchClient) => Promise<void>): Promise<boolean> {
 		const client = this.#client
@@ -182,9 +237,10 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 			await write(client)
 			this.log('info', `${port.label}: ${description}`)
 			this.unsavedChanges = true
+			this.#writeSucceeded()
 			return true
 		} catch (e) {
-			this.log('error', `${port.label}: failed to set ${description}: ${e instanceof Error ? e.message : e}`)
+			this.#writeFailed(`${port.label}: failed to set ${description}`, e)
 			return false
 		}
 	}
@@ -268,13 +324,17 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		}
 		try {
 			await client.setPoe(port, false)
-			this.log('info', `${port.label}: PoE off for ${offSeconds}s`)
-			void this.poll()
-			await sleep(offSeconds * 1000)
-			await client.setPoe(port, true)
+		} catch (e) {
+			this.#writeFailed(`${port.label}: PoE reset failed`, e)
+			return
+		}
+		this.log('info', `${port.label}: PoE off for ${offSeconds}s`)
+		void this.poll()
+		try {
+			await this.#restoreAfter(client, offSeconds * 1000, async (c) => c.setPoe(port, true))
 			this.log('info', `${port.label}: PoE back on`)
 		} catch (e) {
-			this.log('error', `${port.label}: PoE reset failed: ${e instanceof Error ? e.message : e}`)
+			this.#writeFailed(`${port.label}: PoE left off, failed to switch it back on`, e)
 		}
 		await this.poll()
 	}
@@ -284,13 +344,21 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		const port = this.#writablePort(portId)
 		const client = this.#client
 		if (!port || !client) return
+		if (!port.enabled) {
+			this.log('warn', `${port.label} is disabled, link not reset`)
+			return
+		}
 		try {
 			await client.setEnabled(port, false)
-			await sleep(3000)
-			await client.setEnabled(port, true)
+		} catch (e) {
+			this.#writeFailed(`${port.label}: link reset failed`, e)
+			return
+		}
+		try {
+			await this.#restoreAfter(client, 3000, async (c) => c.setEnabled(port, true))
 			this.log('info', `${port.label}: link reset`)
 		} catch (e) {
-			this.log('error', `${port.label}: link reset failed: ${e instanceof Error ? e.message : e}`)
+			this.#writeFailed(`${port.label}: port left disabled, failed to enable it back`, e)
 		}
 		await this.poll()
 	}
@@ -304,8 +372,9 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 			this.unsavedChanges = false
 			this.lastSave = new Date().toLocaleTimeString()
 			this.log('info', 'Running-config saved to startup-config')
+			this.#writeSucceeded()
 		} catch (e) {
-			this.log('error', `Failed to save config: ${e instanceof Error ? e.message : e}`)
+			this.#writeFailed('Failed to save config', e)
 		}
 		this.updateVariables()
 		this.checkFeedbacks('unsaved_changes')
@@ -365,7 +434,7 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 			if (ok) changed++
 		}
 		this.log('info', `Profile applied: ${changed} port(s) changed, ${entries.length - changed} already set`)
-		if (changed > 0) await this.#afterChange(save)
+		if (changed > 0 || (save && this.unsavedChanges)) await this.#afterChange(save)
 	}
 
 	async recallProfile(slot: number, save: boolean): Promise<void> {
@@ -384,7 +453,7 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 			return
 		}
 		this.config = { ...this.config, [`profile_${slot}`]: profile }
-		this.saveConfig(this.config)
+		this.saveConfig(this.config, undefined)
 		this.log('info', `${this.profileName(slot)} stored: ${profile}`)
 		this.updateVariables()
 		this.checkFeedbacks('profile_slot_active', 'selected_profile_active')
@@ -397,7 +466,7 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 			return
 		}
 		this.config = { ...this.config, [`profile_${slot}_name`]: newName }
-		this.saveConfig(this.config)
+		this.saveConfig(this.config, undefined)
 		this.log('info', `Profile ${slot} renamed to "${newName}"`)
 		this.updateDefinitions(true) // dropdowns show the profile names
 		this.updateVariables()

@@ -4,12 +4,16 @@ export const PROFILE_SLOTS = 8
 
 export type ModuleConfig = {
 	host: string
-	community: string
 	pollInterval: number
 	saveOnChange: boolean
 	protectedPorts: string
 	// Profile slots live in the config so they persist and can be edited by hand
 	[profileKey: `profile_${number}` | `profile_${number}_name`]: string
+}
+
+// Kept out of the config so the Read-Write community is not shown in the UI or exported
+export type ModuleSecrets = {
+	community: string
 }
 
 export function GetConfigFields(): SomeCompanionConfigField[] {
@@ -31,7 +35,7 @@ export function GetConfigFields(): SomeCompanionConfigField[] {
 			regex: Regex.IP,
 		},
 		{
-			type: 'textinput',
+			type: 'secret-text',
 			id: 'community',
 			label: 'SNMP v2c community (Read-Write)',
 			width: 6,

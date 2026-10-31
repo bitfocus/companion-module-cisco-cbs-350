@@ -1,5 +1,5 @@
 // Promise wrappers around the callback based net-snmp session API
-import type { Session, Varbind, VarbindValue } from 'net-snmp'
+import snmp, { type Session, type Varbind, type VarbindValue } from 'net-snmp'
 
 export async function snmpGet(session: Session, oids: string[]): Promise<Varbind[]> {
 	return new Promise((resolve, reject) => {
@@ -49,4 +49,17 @@ export async function snmpWalkColumn(
 			},
 		)
 	})
+}
+
+// True when the switch refused a write because the community is not allowed to write
+export function isWriteAccessError(error: unknown): boolean {
+	return (
+		error instanceof snmp.RequestFailedError &&
+		[
+			snmp.ErrorStatus.NoAccess,
+			snmp.ErrorStatus.NotWritable,
+			snmp.ErrorStatus.ReadOnly,
+			snmp.ErrorStatus.AuthorizationError,
+		].includes(error.status)
+	)
 }
