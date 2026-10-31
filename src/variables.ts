@@ -1,13 +1,10 @@
-import type { CompanionVariableDefinitions, CompanionVariableValues } from '@companion-module/base'
+import type { CompanionVariableDefinitions } from '@companion-module/base'
 import type Cbs350Instance from './main.js'
 import { portVlan } from './profiles.js'
 import type { Port } from './switch.js'
 
-// Variable ids depend on the ports of the switch (port_<n>_...), so they are not statically typed
-export type VariablesSchema = CompanionVariableValues
-
 // Variables defined for each port (port_<n>_<key>) and for the selected port (selected_port_<key>)
-const PORT_VARIABLES: Record<string, string> = {
+const PORT_VARIABLES = {
 	name: 'name',
 	alias: 'description',
 	status: 'link (Up/Down)',
@@ -21,10 +18,29 @@ const PORT_VARIABLES: Record<string, string> = {
 	poe_power: 'PoE power',
 	neighbor: 'LLDP neighbor',
 	neighbor_port: 'LLDP neighbor port',
-}
+} as const satisfies Record<string, string>
+
+type PortKey = keyof typeof PORT_VARIABLES
+const PORT_KEYS = Object.keys(PORT_VARIABLES) as PortKey[]
+type PortValues = Record<PortKey, string | number>
+
+// Port and profile variable ids depend on the switch and the slots, hence the id patterns
+export type VariablesSchema = {
+	model_name: string
+	system_name: string
+	port_count: number
+	unsaved_changes: string
+	last_save: string
+	current_profile: string
+	selected_port_id: number | ''
+	selected_profile: number | ''
+	selected_profile_name: string
+	[portId: `port_${number}_${PortKey}`]: string | number
+	[profileId: `profile_${number}` | `profile_${number}_name`]: string
+} & { [K in PortKey as `selected_port_${K}`]: string | number }
 
 export function UpdateVariableDefinitions(self: Cbs350Instance): void {
-	const variables: CompanionVariableDefinitions = {
+	const variables: Partial<CompanionVariableDefinitions<VariablesSchema>> = {
 		model_name: { name: 'Model name' },
 		system_name: { name: 'System name' },
 		port_count: { name: 'Port count' },
@@ -35,19 +51,20 @@ export function UpdateVariableDefinitions(self: Cbs350Instance): void {
 		selected_profile: { name: 'Selected profile slot' },
 		selected_profile_name: { name: 'Selected profile name' },
 	}
-	for (const [key, label] of Object.entries(PORT_VARIABLES)) {
-		variables[`selected_port_${key}`] = { name: `Selected port ${label}` }
+	for (const key of PORT_KEYS) {
+		variables[`selected_port_${key}`] = { name: `Selected port ${PORT_VARIABLES[key]}` }
 	}
 	for (const port of self.state.ports.values()) {
-		for (const [key, label] of Object.entries(PORT_VARIABLES)) {
-			variables[`port_${port.id}_${key}`] = { name: `${port.label} ${label}` }
+		for (const key of PORT_KEYS) {
+			variables[`port_${port.id}_${key}`] = { name: `${port.label} ${PORT_VARIABLES[key]}` }
 		}
 	}
 	for (const slot of self.profileSlots()) {
 		variables[`profile_${slot}_name`] = { name: `Profile ${slot} name` }
 		variables[`profile_${slot}`] = { name: `Profile ${slot} content` }
 	}
-	self.setVariableDefinitions(variables)
+	// Complete: the selected_port_<key> variables are added by the loop above
+	self.setVariableDefinitions(variables as CompanionVariableDefinitions<VariablesSchema>)
 }
 
 // Short text for buttons: "1013" for an access port, "T 1" for a trunk with native VLAN 1
@@ -55,8 +72,8 @@ export function portSummary(port: Port): string {
 	return port.mode === 'trunk' ? `T ${port.nativeVlan}` : String(port.accessVlan)
 }
 
-function portValues(self: Cbs350Instance, port: Port | undefined): Record<string, string | number> {
-	if (!port) return Object.fromEntries(Object.keys(PORT_VARIABLES).map((key) => [key, key === 'name' ? 'None' : '']))
+function portValues(self: Cbs350Instance, port: Port | undefined): PortValues {
+	if (!port) return Object.fromEntries(PORT_KEYS.map((key) => [key, key === 'name' ? 'None' : ''])) as PortValues
 	const vlan = portVlan(port)
 	return {
 		name: port.label,
@@ -75,8 +92,8 @@ function portValues(self: Cbs350Instance, port: Port | undefined): Record<string
 	}
 }
 
-export function getVariableValues(self: Cbs350Instance): CompanionVariableValues {
-	const values: CompanionVariableValues = {
+export function getVariableValues(self: Cbs350Instance): Partial<VariablesSchema> {
+	const values: Partial<VariablesSchema> = {
 		model_name: self.state.model,
 		system_name: self.state.systemName,
 		port_count: self.state.ports.size,
@@ -87,12 +104,14 @@ export function getVariableValues(self: Cbs350Instance): CompanionVariableValues
 		selected_profile: self.selectedProfile ?? '',
 		selected_profile_name: self.selectedProfile === null ? 'None' : self.profileName(self.selectedProfile),
 	}
-	for (const [key, value] of Object.entries(portValues(self, self.selectedPort))) {
-		values[`selected_port_${key}`] = value
+	const selectedPortValues = portValues(self, self.selectedPort)
+	for (const key of PORT_KEYS) {
+		values[`selected_port_${key}`] = selectedPortValues[key]
 	}
 	for (const port of self.state.ports.values()) {
-		for (const [key, value] of Object.entries(portValues(self, port))) {
-			values[`port_${port.id}_${key}`] = value
+		const portValuesOfPort = portValues(self, port)
+		for (const key of PORT_KEYS) {
+			values[`port_${port.id}_${key}`] = portValuesOfPort[key]
 		}
 	}
 	for (const slot of self.profileSlots()) {

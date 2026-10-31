@@ -64,6 +64,7 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			{ id: 'trunk', label: 'Trunk' },
 		],
 		default: 'trunk',
+		disableAutoExpression: true,
 	} as const satisfies SomeCompanionFeedbackInputField
 	const speedOption = {
 		type: 'dropdown',
@@ -74,6 +75,7 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			{ id: 100, label: '100 Mb/s' },
 		],
 		default: 1000,
+		disableAutoExpression: true,
 	} as const satisfies SomeCompanionFeedbackInputField
 	const poeStateOption = {
 		type: 'dropdown',
@@ -84,6 +86,7 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			{ id: 'delivering', label: 'Delivering power' },
 		],
 		default: 'delivering',
+		disableAutoExpression: true,
 	} as const satisfies SomeCompanionFeedbackInputField
 	const profileSlotOption = {
 		type: 'dropdown',
@@ -128,7 +131,7 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			description: 'Link up but negotiated below the given speed (bad cable, limited device...)',
 			defaultStyle: yellowText,
 			options: [portOption, speedOption],
-			callback: ({ options }) => isSlowLink(port(options.port), Number(options.speed)),
+			callback: ({ options }) => isSlowLink(port(options.port), options.speed),
 		},
 		port_vlan: {
 			type: 'boolean',
@@ -138,7 +141,7 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			options: [portOption, vlanOption],
 			callback: ({ options }) => {
 				const p = port(options.port)
-				return p !== undefined && portVlan(p) === Number(options.vlan)
+				return p !== undefined && portVlan(p) === options.vlan
 			},
 		},
 		port_mode: {
@@ -175,7 +178,7 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			name: 'Selected port link speed below',
 			defaultStyle: yellowText,
 			options: [speedOption],
-			callback: ({ options }) => isSlowLink(self.selectedPort, Number(options.speed)),
+			callback: ({ options }) => isSlowLink(self.selectedPort, options.speed),
 		},
 		selected_port_vlan_match: {
 			type: 'boolean',
@@ -185,7 +188,7 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			options: [vlanOption],
 			callback: ({ options }) => {
 				const p = self.selectedPort
-				return p !== undefined && portVlan(p) === Number(options.vlan)
+				return p !== undefined && portVlan(p) === options.vlan
 			},
 		},
 		selected_port_mode_match: {
@@ -208,8 +211,10 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			name: 'Profile is active',
 			description: 'All ports of the profile match the switch (same syntax as the "Apply profile" action)',
 			defaultStyle: blue,
-			options: [{ type: 'textinput', label: 'Profile', id: 'profile', default: '', multiline: true }],
-			callback: ({ options }) => self.isProfileActive(String(options.profile)),
+			options: [
+				{ type: 'textinput', label: 'Profile', id: 'profile', default: '', multiline: true, useVariables: true },
+			],
+			callback: ({ options }) => self.isProfileActive(options.profile),
 		},
 		profile_slot_active: {
 			type: 'boolean',
@@ -217,14 +222,14 @@ export function UpdateFeedbacks(self: Cbs350Instance): void {
 			description: 'All ports of the stored profile match the switch',
 			defaultStyle: blue,
 			options: [profileSlotOption],
-			callback: ({ options }) => self.isProfileActive(self.profileText(Number(options.slot))),
+			callback: ({ options }) => self.isProfileActive(self.profileText(options.slot)),
 		},
 		profile_selected: {
 			type: 'boolean',
 			name: 'Profile slot is selected',
 			defaultStyle: orange,
 			options: [profileSlotOption],
-			callback: ({ options }) => self.selectedProfile === Number(options.slot),
+			callback: ({ options }) => self.selectedProfile === options.slot,
 		},
 		selected_profile_active: {
 			type: 'boolean',

@@ -24,7 +24,10 @@ type PendingRestore = {
 	timer: NodeJS.Timeout
 	// Sends the restore command (once) and resolves when it is done
 	restore: () => Promise<void>
+	// Drops it without sending anything: the port was set explicitly meanwhile
+	cancel: () => void
 }
+type RestoreKind = 'poe' | 'link'
 
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -45,7 +48,8 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 	#pollTimer: NodeJS.Timeout | null = null
 	#runningPoll: Promise<void> | null = null
 	#queuedPoll: Promise<void> | null = null
-	#pendingRestores = new Set<PendingRestore>()
+	// Keyed by "<port id>:<kind>", at most one reset of each kind per port
+	#pendingRestores = new Map<string, PendingRestore>()
 	// Set when the switch refused a write (read-only community?), until a write succeeds
 	#writeError: string | null = null
 	// Detects when the port/VLAN lists change, to rebuild the definitions only then
@@ -99,7 +103,7 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		const client = this.#client
 		this.#client = null
 		if (!client) return
-		await Promise.all([...this.#pendingRestores].map(async (pending) => pending.restore()))
+		await Promise.all([...this.#pendingRestores.values()].map(async (pending) => pending.restore()))
 		client.close()
 	}
 
@@ -209,24 +213,54 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		this.updateStatus(InstanceStatus.Ok)
 	}
 
-	// Switches a port back on (PoE, link) after a delay. If the session is closed meanwhile
-	// (connection disabled or edited), disconnect() does it right away so the port is not left off
+	// Switches a port back on (PoE, link) after a delay; resolves false if cancelled by an explicit
+	// change of the port meanwhile. If the session is closed meanwhile (connection disabled or
+	// edited), disconnect() does it right away so the port is not left off
 	async #restoreAfter(
+		port: Port,
+		kind: RestoreKind,
 		client: SwitchClient,
 		ms: number,
 		restore: (client: SwitchClient) => Promise<void>,
-	): Promise<void> {
+	): Promise<boolean> {
+		const key = `${port.id}:${kind}`
+		// Two resets started at the same time: the last one restores the port
+		this.#pendingRestores.get(key)?.cancel()
 		return new Promise((resolve, reject) => {
+			const take = () => {
+				if (this.#pendingRestores.get(key) !== pending) return false
+				this.#pendingRestores.delete(key)
+				clearTimeout(pending.timer)
+				return true
+			}
 			const pending: PendingRestore = {
 				timer: setTimeout(() => void pending.restore(), ms),
 				restore: async () => {
-					if (!this.#pendingRestores.delete(pending)) return
-					clearTimeout(pending.timer)
-					await restore(client).then(resolve, reject)
+					if (take()) await restore(client).then(() => resolve(true), reject)
+				},
+				cancel: () => {
+					if (take()) resolve(false)
 				},
 			}
-			this.#pendingRestores.add(pending)
+			this.#pendingRestores.set(key, pending)
 		})
+	}
+
+	#restorePending(port: Port, kind: RestoreKind): boolean {
+		return this.#pendingRestores.has(`${port.id}:${kind}`)
+	}
+
+	// A successful explicit change wins over the end of a reset in progress; called only after
+	// the write succeeded, so a failed write still leaves the reset to switch the port back on
+	#cancelRestore(port: Port, kind: RestoreKind): void {
+		this.#pendingRestores.get(`${port.id}:${kind}`)?.cancel()
+	}
+
+	// Updates the cached state right after a write: the refresh poll takes a moment, and a
+	// quick second press of a Toggle button must see the new value
+	#updateCachedPort(portId: number, update: (port: Port) => void): void {
+		const port = this.state.ports.get(portId)
+		if (port) update(port)
 	}
 
 	// Runs a configuration change; returns false (and logs) on failure
@@ -280,6 +314,8 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		const enable = state === 'toggle' ? !port.enabled : state === 'enable'
 
 		if (await this.#change(port, enable ? 'enabled' : 'disabled (shutdown)', async (c) => c.setEnabled(port, enable))) {
+			this.#cancelRestore(port, 'link')
+			this.#updateCachedPort(portId, (p) => (p.enabled = enable))
 			await this.#afterChange()
 		}
 	}
@@ -309,6 +345,8 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		const enable = state === 'toggle' ? !port.poe.enabled : state === 'on'
 
 		if (await this.#change(port, enable ? 'PoE on' : 'PoE off', async (c) => c.setPoe(port, enable))) {
+			this.#cancelRestore(port, 'poe')
+			this.#updateCachedPort(portId, (p) => p.poe && (p.poe.enabled = enable))
 			await this.#afterChange()
 		}
 	}
@@ -318,6 +356,10 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		const port = this.#poePort(portId)
 		const client = this.#client
 		if (!port || !client) return
+		if (this.#restorePending(port, 'poe')) {
+			this.log('warn', `${port.label}: PoE reset already in progress`)
+			return
+		}
 		if (!port.poe.enabled) {
 			this.log('warn', `${port.label}: PoE is off, nothing to reset`)
 			return
@@ -329,10 +371,14 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 			return
 		}
 		this.log('info', `${port.label}: PoE off for ${offSeconds}s`)
+		this.#updateCachedPort(portId, (p) => p.poe && (p.poe.enabled = false))
 		void this.poll()
 		try {
-			await this.#restoreAfter(client, offSeconds * 1000, async (c) => c.setPoe(port, true))
-			this.log('info', `${port.label}: PoE back on`)
+			if (await this.#restoreAfter(port, 'poe', client, offSeconds * 1000, async (c) => c.setPoe(port, true))) {
+				this.log('info', `${port.label}: PoE back on`)
+			} else {
+				this.log('info', `${port.label}: PoE reset cancelled, PoE set explicitly meanwhile`)
+			}
 		} catch (e) {
 			this.#writeFailed(`${port.label}: PoE left off, failed to switch it back on`, e)
 		}
@@ -344,6 +390,10 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		const port = this.#writablePort(portId)
 		const client = this.#client
 		if (!port || !client) return
+		if (this.#restorePending(port, 'link')) {
+			this.log('warn', `${port.label}: link reset already in progress`)
+			return
+		}
 		if (!port.enabled) {
 			this.log('warn', `${port.label} is disabled, link not reset`)
 			return
@@ -354,9 +404,13 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 			this.#writeFailed(`${port.label}: link reset failed`, e)
 			return
 		}
+		this.#updateCachedPort(portId, (p) => (p.enabled = false))
 		try {
-			await this.#restoreAfter(client, 3000, async (c) => c.setEnabled(port, true))
-			this.log('info', `${port.label}: link reset`)
+			if (await this.#restoreAfter(port, 'link', client, 3000, async (c) => c.setEnabled(port, true))) {
+				this.log('info', `${port.label}: link reset`)
+			} else {
+				this.log('info', `${port.label}: link reset cancelled, port set explicitly meanwhile`)
+			}
 		} catch (e) {
 			this.#writeFailed(`${port.label}: port left disabled, failed to enable it back`, e)
 		}
@@ -424,6 +478,7 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 		}
 
 		let changed = 0
+		let failed = 0
 		for (const entry of entries) {
 			const port = this.state.ports.get(entry.portId)
 			if (!port || entryMatches(entry, port)) continue
@@ -432,8 +487,11 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 					? await this.#change(port, `trunk, native VLAN ${entry.vlan}`, async (c) => c.setTrunk(port, entry.vlan))
 					: await this.#change(port, `access VLAN ${entry.vlan}`, async (c) => c.setAccess(port, entry.vlan))
 			if (ok) changed++
+			else failed++
 		}
-		this.log('info', `Profile applied: ${changed} port(s) changed, ${entries.length - changed} already set`)
+		const summary = `${changed} port(s) changed, ${entries.length - changed - failed} already set`
+		if (failed > 0) this.log('warn', `Profile partially applied: ${summary}, ${failed} failed`)
+		else this.log('info', `Profile applied: ${summary}`)
 		if (changed > 0 || (save && this.unsavedChanges)) await this.#afterChange(save)
 	}
 
@@ -449,7 +507,8 @@ export default class Cbs350Instance extends InstanceBase<ModuleSchema> {
 	storeProfile(slot: number): void {
 		const profile = this.currentProfile
 		if (!profile) {
-			this.log('warn', 'Switch state unknown, profile not stored')
+			const reason = this.state.ports.size === 0 ? 'Switch state unknown' : 'No access/trunk port to store'
+			this.log('warn', `${reason}, profile not stored`)
 			return
 		}
 		this.config = { ...this.config, [`profile_${slot}`]: profile }

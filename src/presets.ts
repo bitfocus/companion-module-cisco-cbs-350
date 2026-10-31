@@ -5,6 +5,7 @@ import type {
 } from '@companion-module/base'
 import type Cbs350Instance from './main.js'
 import type { ModuleSchema } from './main.js'
+import type { VariablesSchema } from './variables.js'
 
 // Companion converts preset text sizes from the legacy unit (x2.1 for buttons with the top bar),
 // so 27 / 2.1 gives a text size of 27 on the created button
@@ -33,7 +34,7 @@ function style(
 
 export function UpdatePresets(self: Cbs350Instance): void {
 	const presets: CompanionPresetDefinitions<ModuleSchema> = {}
-	const v = (variable: string) => `$(${self.label}:${variable})`
+	const v = (variable: keyof VariablesSchema & string) => `$(${self.label}:${variable})`
 
 	// Ports: select a port; red = down, green = up, yellow text = below 1 Gb/s, grey = disabled, orange = selected
 	const portPresets: string[] = []

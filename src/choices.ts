@@ -14,6 +14,8 @@ export function portChoices(self: Cbs350Instance): DropdownChoice<string>[] {
 }
 
 export function vlanChoices(self: Cbs350Instance): DropdownChoice<number>[] {
+	// Switch not read yet: VLAN 1 (default VLAN) always exists
+	if (self.state.vlans.size === 0) return [{ id: 1, label: '1 - default' }]
 	return [...self.state.vlans.values()].map((v) => ({ id: v.id, label: `${v.id} - ${v.name}` }))
 }
 

@@ -96,6 +96,7 @@ export function UpdateActions(self: Cbs350Instance): void {
 				{ id: 'off', label: 'Off (power inline never)' },
 			],
 			default: 'toggle',
+			disableAutoExpression: true,
 		},
 	] as const satisfies SomeCompanionActionInputField[]
 	const enabledStateOptions = [
@@ -109,6 +110,7 @@ export function UpdateActions(self: Cbs350Instance): void {
 				{ id: 'disable', label: 'Disable (shutdown)' },
 			],
 			default: 'toggle',
+			disableAutoExpression: true,
 		},
 	] as const satisfies SomeCompanionActionInputField[]
 	const descriptionOptions = [
@@ -145,8 +147,8 @@ export function UpdateActions(self: Cbs350Instance): void {
 	}
 	const setMode = async (portId: number, options: ModeOptions) =>
 		options.mode === 'trunk'
-			? self.setPortTrunk(portId, Number(options.native_vlan ?? 1), Boolean(options.bounce))
-			: self.setPortAccess(portId, undefined, Boolean(options.bounce))
+			? self.setPortTrunk(portId, options.native_vlan ?? 1, options.bounce ?? false)
+			: self.setPortAccess(portId, undefined, options.bounce ?? false)
 
 	const actions: CompanionActionDefinitions<ActionsSchema> = {
 		select_port: {
@@ -159,15 +161,14 @@ export function UpdateActions(self: Cbs350Instance): void {
 			name: 'Set access VLAN of port',
 			description: 'Puts the port in access mode on the VLAN (also from trunk mode)',
 			options: [portOption, vlanOption, resetLinkOption],
-			callback: async ({ options }) =>
-				self.setPortAccess(Number(options.port), Number(options.vlan), Boolean(options.bounce)),
+			callback: async ({ options }) => self.setPortAccess(Number(options.port), options.vlan, options.bounce ?? false),
 		},
 		set_selected_port_vlan: {
 			name: 'Set access VLAN of selected port',
 			description: 'Puts the port in access mode on the VLAN (also from trunk mode)',
 			options: [vlanOption, resetLinkOption],
 			callback: async ({ options }) =>
-				onSelectedPort(async (id) => self.setPortAccess(id, Number(options.vlan), Boolean(options.bounce))),
+				onSelectedPort(async (id) => self.setPortAccess(id, options.vlan, options.bounce ?? false)),
 		},
 
 		set_port_mode: {
@@ -195,12 +196,12 @@ export function UpdateActions(self: Cbs350Instance): void {
 		poe_reset_port: {
 			name: 'Reset PoE of port (power cycle the device)',
 			options: [portOption, ...poeResetOptions],
-			callback: async ({ options }) => self.resetPortPoe(Number(options.port), Number(options.off_seconds)),
+			callback: async ({ options }) => self.resetPortPoe(Number(options.port), options.off_seconds),
 		},
 		poe_reset_selected_port: {
 			name: 'Reset PoE of selected port (power cycle the device)',
 			options: [...poeResetOptions],
-			callback: async ({ options }) => onSelectedPort(async (id) => self.resetPortPoe(id, Number(options.off_seconds))),
+			callback: async ({ options }) => onSelectedPort(async (id) => self.resetPortPoe(id, options.off_seconds)),
 		},
 
 		set_poe_port: {
@@ -228,13 +229,12 @@ export function UpdateActions(self: Cbs350Instance): void {
 		set_description_port: {
 			name: 'Set description of port',
 			options: [portOption, ...descriptionOptions],
-			callback: async ({ options }) => self.setPortDescription(Number(options.port), String(options.description)),
+			callback: async ({ options }) => self.setPortDescription(Number(options.port), options.description),
 		},
 		set_description_selected_port: {
 			name: 'Set description of selected port',
 			options: [...descriptionOptions],
-			callback: async ({ options }) =>
-				onSelectedPort(async (id) => self.setPortDescription(id, String(options.description))),
+			callback: async ({ options }) => onSelectedPort(async (id) => self.setPortDescription(id, options.description)),
 		},
 
 		apply_profile: {
@@ -247,21 +247,22 @@ export function UpdateActions(self: Cbs350Instance): void {
 					id: 'profile',
 					default: '',
 					multiline: true,
+					useVariables: true,
 				},
 				saveOption,
 			],
-			callback: async ({ options }) => self.applyProfile(String(options.profile), Boolean(options.save)),
+			callback: async ({ options }) => self.applyProfile(options.profile, options.save),
 		},
 		select_profile: {
 			name: 'Select profile slot',
 			options: [profileSlotOption],
-			callback: ({ options }) => self.selectProfile(Number(options.slot)),
+			callback: ({ options }) => self.selectProfile(options.slot),
 		},
 		store_profile: {
 			name: 'Store current layout in profile slot',
 			description: 'Records the VLAN and mode of all non-protected ports into the slot (module config)',
 			options: [profileSlotOption],
-			callback: ({ options }) => self.storeProfile(Number(options.slot)),
+			callback: ({ options }) => self.storeProfile(options.slot),
 		},
 		store_selected_profile: {
 			name: 'Store current layout in selected profile',
@@ -272,23 +273,22 @@ export function UpdateActions(self: Cbs350Instance): void {
 		recall_profile: {
 			name: 'Recall profile slot',
 			options: [profileSlotOption, saveOption],
-			callback: async ({ options }) => self.recallProfile(Number(options.slot), Boolean(options.save)),
+			callback: async ({ options }) => self.recallProfile(options.slot, options.save),
 		},
 		recall_selected_profile: {
 			name: 'Recall selected profile',
 			options: [saveOption],
-			callback: async ({ options }) =>
-				onSelectedProfile(async (slot) => self.recallProfile(slot, Boolean(options.save))),
+			callback: async ({ options }) => onSelectedProfile(async (slot) => self.recallProfile(slot, options.save)),
 		},
 		rename_profile: {
 			name: 'Rename profile slot',
 			options: [profileSlotOption, profileNameOption],
-			callback: ({ options }) => self.renameProfile(Number(options.slot), String(options.name)),
+			callback: ({ options }) => self.renameProfile(options.slot, options.name),
 		},
 		rename_selected_profile: {
 			name: 'Rename selected profile',
 			options: [profileNameOption],
-			callback: async ({ options }) => onSelectedProfile((slot) => self.renameProfile(slot, String(options.name))),
+			callback: async ({ options }) => onSelectedProfile((slot) => self.renameProfile(slot, options.name)),
 		},
 
 		save_config: {
